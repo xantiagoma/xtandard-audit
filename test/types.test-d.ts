@@ -11,6 +11,7 @@ import {
   type ActionMetadataInput,
   type AuditActionSpecs,
   type AuditCore,
+  type AuditRecorderLike,
   type JsonObject,
   type Recorder,
   type StandardSchemaV1,
@@ -99,3 +100,14 @@ void typed.record({
 // @ts-expect-error outcome must be an AuditOutcome
 const badSpecs = { "x.y": { outcome: "maybe" } } as const satisfies AuditActionSpecs;
 void badSpecs;
+
+// ---- AuditRecorderLike: anything that records ---------------------------------------------
+
+const takesRecorderLike = (audit: AuditRecorderLike) => audit;
+takesRecorderLike(typed); // a typed core
+takesRecorderLike(anyCore); // an untyped core
+takesRecorderLike(createRecorder(typed)); // a typed recorder (record returns void)
+takesRecorderLike(anyRecorder);
+takesRecorderLike({ record: (_input: { action: string; metadata?: JsonObject }) => {} }); // a double
+// @ts-expect-error not a recorder
+takesRecorderLike({ write: () => {} });
