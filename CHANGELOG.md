@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.3.0
+
+[compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.2.0...v0.3.0)
+
+### Fixed
+
+- **One invalid event no longer fails its whole recorder batch.** Before, `record()` of an event
+  without an actor followed by a valid one lost both at flush. The recorder now isolates what the
+  core rejects (no actor, an action outside a strict catalog, metadata failing its schema, a
+  `before` hook that denies) by splitting the batch: each rejected event goes to `onError` with its
+  own error, and to the `fallback` if any, and is never retried or parked; the valid events are
+  written in queue order. A write that keeps failing is split the same way, so one event the
+  database refuses no longer holds the rest back; when both halves fail on writes it is treated as
+  an outage and the batch is parked or sent to the fallback as before (ADR 0002).
+- **Typed cores are `AuditCore`s.** `AuditCore<typeof actions>` is assignable to `AuditCore`, so
+  code that takes any core (bridges, sinks, helpers) accepts a typed one. Typed cores still reject
+  unknown actions and wrong metadata at compile time.
+- **Actions without a `metadata` schema** type their metadata as a JSON object (it was `unknown`).
+
+### Added
+
+- **`AuditActionSpecs`**: the type of the action catalog a bridge exports for the events it records.
+  Bridges declare it as plain data with a type-only import
+  (`export const X_AUDIT_ACTIONS = { … } as const satisfies AuditActionSpecs`) and apps merge it
+  with `defineActions({ ...mine, ...X_AUDIT_ACTIONS })`. See "Actions recorded by sibling bridges"
+  in the README.
+
+### Changed
+
+- `ActionSpec.targets` is `readonly string[]`, so `as const` catalogs spread into `defineActions`.
+
 ## v0.2.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.1.2...v0.2.0)
