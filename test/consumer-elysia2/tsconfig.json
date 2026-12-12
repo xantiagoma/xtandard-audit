@@ -1,0 +1,13 @@
+{
+  // A consumer of the BUILT package (`bun run build` first): `@xtandard/audit` and
+  // `@xtandard/audit/elysia2` resolve through package.json `exports` to `dist/`, and
+  // `elysia` to the `elysia-v2` devDep alias (what an Elysia 2 consumer installs as `elysia`).
+  "extends": "@xtandard/kit/tsconfig/base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "elysia": ["../../node_modules/elysia-v2"]
+    }
+  },
+  "include": ["*.ts"]
+}

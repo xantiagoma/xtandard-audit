@@ -458,12 +458,13 @@
     "access": "public"
   },
   "scripts": {
-    "build": "bun run build:lib && bun run build:elysia2-types && bun run build:ui && bun run build:react",
+    "build": "bun run build:lib && bun run build:elysia2-types && bun run build:ui && bun run build:react && bun run test:types-elysia2",
     "build:lib": "vp pack",
     "build:elysia2-types": "tsc -p tsconfig.elysia2.build.json && xtandard-kit fix-elysia2-types",
     "test": "vp test run",
     "test:coverage": "vp test run --coverage",
     "test:bun": "bun test ./test/*.bun.test.ts",
+    "test:types-elysia2": "tsc -p test/consumer-elysia2/tsconfig.json",
     "lint": "vp lint",
     "format": "vp fmt",
     "format:check": "vp fmt --check",
@@ -496,7 +497,7 @@
     "brand:check": "sh scripts/brand-assets.sh --check"
   },
   "dependencies": {
-    "@xtandard/kit": "^0.1.1",
+    "@xtandard/kit": "^0.1.5",
     "valibot": "^1.0.0",
     "wouter": "^3.10.0"
   },
