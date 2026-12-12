@@ -6,9 +6,15 @@
  *   errors throw at the call site) and enqueues; it returns immediately.
  * - Batches flush per tenant when `batchSize` is reached or every
  *   `flushIntervalMs`, through `core.recordMany` (one chain append per tenant).
- * - A failed batch is retried with exponential backoff (`retry`). When retries
- *   are exhausted the batch goes to `fallback` (if any) **and** `onError`
- *   fires; without a fallback it stays queued for the next flush.
+ * - One bad event never takes its batch down. An event the core rejects
+ *   (unknown action, no actor, metadata that fails its schema, a `before` hook
+ *   that denies it) is isolated by splitting the batch: it goes to `onError`
+ *   with its own error, and to `fallback` if any, while the rest are written.
+ *   It is never retried or parked, since retrying cannot fix it.
+ * - A batch that fails to write is retried with exponential backoff (`retry`),
+ *   then split in halves to write around an event that keeps failing. What
+ *   still fails goes to `fallback` (if any) **and** `onError` fires; without a
+ *   fallback it stays queued for the next flush.
  * - The queue is bounded by `maxQueue`; past it `record()` throws
  *   {@link RecorderOverflowError} — backpressure instead of silent loss.
  * - `flush()` drains now; `close()` stops the timer and drains (call it on
@@ -23,7 +29,8 @@ import type { AuditEvent } from "./schema.ts";
 import type { ActionMap } from "./standard-schema.ts";
 import { getAuditContext } from "./context.ts";
 import { newId } from "./id.ts";
-import { assertValid, validateEventInput } from "./validation.ts";
+import { HookDeniedError } from "./hooks/contract.ts";
+import { ValidationError, assertValid, validateEventInput } from "./validation.ts";
 
 /** Thrown by {@link Recorder.record} when the queue is full. */
 export class RecorderOverflowError extends Error {
@@ -33,7 +40,11 @@ export class RecorderOverflowError extends Error {
   }
 }
 
-/** Where batches go when storage keeps failing (e.g. a JSONL file, stderr, a queue). */
+/**
+ * Where events go when they cannot be written (e.g. a JSONL file, stderr, a
+ * queue): batches whose write kept failing, and events the core rejected (the
+ * `error` says which), so they can be fixed and replayed.
+ */
 export interface RecorderFallback {
   write(inputs: RecordInput[], error: unknown): void | Promise<void>;
 }
@@ -50,7 +61,11 @@ export interface RecorderOptions {
   retry?: { attempts?: number; baseDelayMs?: number };
   /** Receives batches that exhausted their retries. */
   fallback?: RecorderFallback;
-  /** Called for every batch that exhausted its retries (always, fallback or not). */
+  /**
+   * Called, fallback or not, for every event that was not written: once per
+   * rejected event (with that event's error, e.g. a `ValidationError`), and
+   * once per flush for the events whose write kept failing after the retries.
+   */
   onError?: (error: unknown, inputs: RecordInput[]) => void;
   /** Called after each committed batch. */
   onFlush?: (events: AuditEvent[]) => void;
@@ -69,6 +84,10 @@ export interface Recorder<A extends ActionMap = ActionMap> {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** The core refused the event itself: writing it again can never succeed. */
+const isRejection = (err: unknown): boolean =>
+  err instanceof ValidationError || err instanceof HookDeniedError;
 
 /**
  * Create a buffered recorder.
@@ -103,24 +122,80 @@ export function createRecorder<A extends ActionMap>(
   const timer = setInterval(() => void flush(), intervalMs);
   (timer as { unref?: () => void }).unref?.();
 
+  /** One write of a batch; resolves to the error, or `undefined` once committed. */
+  async function attempt(batch: RecordInput<A>[]): Promise<unknown> {
+    try {
+      const events = await core.recordMany(batch);
+      options.onFlush?.(events);
+      return undefined;
+    } catch (err) {
+      return err;
+    }
+  }
+
+  type Failure = { input: RecordInput<A>; error: unknown };
+
+  /**
+   * Write around the events that make `batch` fail by splitting it in halves,
+   * one attempt per half, left before right so the chain keeps the queue's
+   * order (a write error probes the right half first, to tell an outage from
+   * one bad event). Resolves to the events that still fail. Every event carries its id
+   * from `record()`, so re-writing a half that partially committed is
+   * idempotent.
+   */
+  async function isolate(batch: RecordInput<A>[], error: unknown): Promise<Failure[]> {
+    if (batch.length === 1) return [{ input: batch[0]!, error }];
+    const mid = Math.ceil(batch.length / 2);
+    const left = batch.slice(0, mid);
+    const right = batch.slice(mid);
+    const leftError = await attempt(left);
+    if (leftError !== undefined && !isRejection(error) && !isRejection(leftError)) {
+      // A write error on both halves means storage is down, not one bad event: stop
+      // splitting instead of hammering it once per event.
+      const rightError = await attempt(right);
+      if (rightError !== undefined && !isRejection(rightError)) {
+        return batch.map((input) => ({ input, error: rightError }));
+      }
+      return [
+        ...(await isolate(left, leftError)),
+        ...(rightError === undefined ? [] : await isolate(right, rightError)),
+      ];
+    }
+    const failures = leftError === undefined ? [] : await isolate(left, leftError);
+    const rightError = await attempt(right);
+    return rightError === undefined
+      ? failures
+      : [...failures, ...(await isolate(right, rightError))];
+  }
+
   async function persist(batch: RecordInput<A>[]): Promise<void> {
-    let lastError: unknown;
+    let error: unknown;
     for (let i = 0; i <= attempts; i++) {
-      try {
-        const events = await core.recordMany(batch);
-        options.onFlush?.(events);
-        return;
-      } catch (err) {
-        lastError = err;
-        if (i < attempts) await sleep(baseDelayMs * 2 ** i);
+      error = await attempt(batch);
+      if (error === undefined) return;
+      // A rejection is deterministic: retrying with backoff cannot fix it.
+      if (isRejection(error)) break;
+      if (i < attempts) await sleep(baseDelayMs * 2 ** i);
+    }
+    const failures = await isolate(batch, error);
+    const failed: RecordInput<A>[] = [];
+    let lastError: unknown = error;
+    for (const f of failures) {
+      if (isRejection(f.error)) {
+        options.onError?.(f.error, [f.input as RecordInput]);
+        if (options.fallback) await options.fallback.write([f.input as RecordInput], f.error);
+      } else {
+        failed.push(f.input);
+        lastError = f.error;
       }
     }
-    options.onError?.(lastError, batch as RecordInput[]);
+    if (failed.length === 0) return;
+    options.onError?.(lastError, failed as RecordInput[]);
     if (options.fallback) {
-      await options.fallback.write(batch as RecordInput[], lastError);
+      await options.fallback.write(failed as RecordInput[], lastError);
     } else {
-      // Park it back at the front: retried on the next flush, bounded by maxQueue.
-      queue = [...batch, ...queue];
+      // Park them back at the front: retried on the next flush, bounded by maxQueue.
+      queue = [...failed, ...queue];
       throw lastError;
     }
   }

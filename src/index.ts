@@ -35,6 +35,7 @@ export {
   type ActionMap,
   type ActionMetadataInput,
   type ActionSpec,
+  type AuditActionSpecs,
   type StandardSchemaV1,
 } from "./standard-schema.ts";
 export {
