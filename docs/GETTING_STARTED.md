@@ -67,7 +67,9 @@ await audit.record({
 ```
 
 For hot paths that must not wait on the database, use the buffered recorder
-(`createRecorder(audit, { onError, fallback })`) — see [Architecture](ARCHITECTURE.md).
+(`createRecorder(audit, { onError, fallback })`) — see [Architecture](ARCHITECTURE.md). An event it
+cannot write (no actor, an unknown action, a write that keeps failing) goes to `onError` and the
+`fallback` on its own; the rest of its batch is still written.
 
 ## 5. Mount the panel and the portal
 

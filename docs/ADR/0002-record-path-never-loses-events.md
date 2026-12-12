@@ -30,8 +30,16 @@ so we offer two explicit modes rather than one compromise.
    `onError` is invoked; when there is no fallback the batch stays queued (bounded by `maxQueue`,
    past which `record()` throws `RecorderOverflowError`). `flush()` and `close()` drain for
    graceful shutdown; `pending` exposes depth. Nothing is ever dropped without a callback firing.
-3. Streaming to SIEMs and sinks **reads from the log** (ADR 0008); it never sits on the record path.
-4. The admin UI and viewer are optional at runtime: recording never depends on the panel.
+3. **One event never fails its batch** (0.3.0). What the recorder cannot check at enqueue time
+   (a missing actor, an action outside a strict catalog, metadata that fails its schema, a
+   `before` hook that denies it) surfaces at flush. The recorder then splits the batch in halves
+   until the rejected events are isolated: each goes to `onError` with its own error, and to
+   `fallback` if there is one, and is never retried or parked, because retrying cannot fix it. The
+   valid events are written in queue order. A write that keeps failing is split the same way, so one
+   event the database refuses does not hold the rest back; when both halves fail on writes, the
+   recorder treats it as an outage and stops splitting.
+4. Streaming to SIEMs and sinks **reads from the log** (ADR 0008); it never sits on the record path.
+5. The admin UI and viewer are optional at runtime: recording never depends on the panel.
 
 ## Consequences
 
