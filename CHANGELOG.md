@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.2
+
+[compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.3.1...v0.3.2)
+
+### Fixed
+
+- **The `@xtandard/audit/elysia2` declarations share the root entry's types** (`@xtandard/kit`
+  ^0.1.5). They carried their own copy of every module the adapter reaches (core, storage, schema,
+  …); those now re-export the package's declarations, so a core created from `@xtandard/audit` is the
+  very type `auditElysia` and `auditPanel` expect. A consumer type test against the built package
+  guards it.
+
 ## v0.3.1
 
 [compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.3.0...v0.3.1)
