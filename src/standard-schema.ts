@@ -59,7 +59,7 @@ export interface ActionSpec<
   /** UI grouping label. */
   group?: string;
   /** Target types this action carries (documentation; enforced when `strictTargets`). */
-  targets?: string[];
+  targets?: readonly string[];
   /** JSON-Schema-ish description of `metadata` for the UI catalog. */
   schema?: JsonValue;
   /** Default outcome when the caller does not pass one. */
@@ -70,13 +70,37 @@ export interface ActionSpec<
 /** A map of action name → spec. */
 export type ActionMap = Record<string, ActionSpec>;
 
-/** The `metadata` input type of one action. */
-export type ActionMetadataInput<TSpec> =
-  TSpec extends ActionSpec<infer S>
-    ? S extends StandardSchemaV1
-      ? StandardSchemaV1.InferInput<S>
-      : JsonObject
-    : JsonObject;
+/**
+ * The action catalog a bridge ships for the events it records, e.g.
+ * `LINKS_AUDIT_ACTIONS` from `@xtandard/links/bridges/audit`. Plain data, so a
+ * bridge can declare it with a type-only import (`as const satisfies
+ * AuditActionSpecs`) and an app merges it into its own catalog:
+ *
+ * @example
+ * ```ts
+ * // in the bridge
+ * import type { AuditActionSpecs } from "@xtandard/audit";
+ *
+ * export const LINKS_AUDIT_ACTIONS = {
+ *   "link.created": { group: "Links", targets: ["link"], description: "A short link was created" },
+ *   "link.deleted": { group: "Links", targets: ["link"] },
+ * } as const satisfies AuditActionSpecs;
+ *
+ * // in the app
+ * const actions = defineActions({ ...mine, ...LINKS_AUDIT_ACTIONS });
+ * ```
+ */
+export type AuditActionSpecs = Readonly<Record<string, ActionSpec>>;
+
+/**
+ * The `metadata` input type of one action: the schema's input when the spec has
+ * a `metadata` validator, any JSON object otherwise.
+ */
+export type ActionMetadataInput<TSpec> = TSpec extends {
+  readonly metadata: infer S extends StandardSchemaV1;
+}
+  ? StandardSchemaV1.InferInput<S>
+  : JsonObject;
 
 /**
  * Declare the typed action catalog. Identity at runtime; preserves the literal

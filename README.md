@@ -207,6 +207,38 @@ await audit.record({
 //                                    ^ autocompletes; typos and wrong metadata are compile errors
 ```
 
+A typed core is still an `AuditCore`, so pass it to anything that takes a core (a bridge, a sink, your
+own helpers).
+
+### Actions recorded by sibling bridges
+
+The xtandard packages that record into audit (permissions, links, entitlements, events) export the
+catalog of the actions they record, typed `AuditActionSpecs`. Spread it into yours, so a strict
+catalog accepts them and the admin UI shows them grouped and described:
+
+```ts
+import { createAuditCore, defineActions } from "@xtandard/audit";
+import { LINKS_AUDIT_ACTIONS } from "@xtandard/links/bridges/audit";
+
+const actions = defineActions({ ...mine, ...LINKS_AUDIT_ACTIONS });
+const audit = createAuditCore({ storage, actions });
+```
+
+Writing a bridge? Declare its catalog as plain data with a type-only import, so the bridge does not
+depend on audit at runtime:
+
+```ts
+import type { AuditActionSpecs } from "@xtandard/audit";
+
+export const LINKS_AUDIT_ACTIONS = {
+  "link.created": { group: "Links", targets: ["link"], description: "A short link was created" },
+  "link.deleted": { group: "Links", targets: ["link"] },
+} as const satisfies AuditActionSpecs;
+```
+
+Test that every action the bridge records is in the catalog it exports: with a strict catalog, an
+unknown action is rejected.
+
 ## Querying
 
 ```ts

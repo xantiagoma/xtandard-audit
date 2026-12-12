@@ -190,7 +190,12 @@ export interface ActorOptions {
 }
 
 /** A record input, typed by the action map when one is given (ADR 0012). */
-export type RecordInput<A extends ActionMap = ActionMap> = string extends keyof A
+// `A` goes through a homomorphic mapped type on purpose: TypeScript then checks a typed core
+// against `AuditCore` structurally instead of trusting a measured (contravariant) variance of
+// `A`, so `AuditCore<typeof actions>` is assignable to `AuditCore` (code that takes any core).
+export type RecordInput<A extends ActionMap = ActionMap> = RecordInputOf<{ [K in keyof A]: A[K] }>;
+
+type RecordInputOf<A> = string extends keyof A
   ? Omit<AuditEventInput, "tenant"> & { tenant?: string }
   : {
       [K in keyof A & string]: Omit<AuditEventInput<K, ActionMetadataInput<A[K]>>, "tenant"> & {
@@ -842,7 +847,7 @@ export function createAuditCore<const A extends ActionMap = ActionMap>(
         source: "code",
         ...(spec.description !== undefined ? { description: spec.description } : {}),
         ...(spec.group !== undefined ? { group: spec.group } : {}),
-        ...(spec.targets !== undefined ? { targets: spec.targets } : {}),
+        ...(spec.targets !== undefined ? { targets: [...spec.targets] } : {}),
         ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
         ...(spec.deprecated !== undefined ? { deprecated: spec.deprecated } : {}),
         createdAt: existing?.createdAt ?? at,
