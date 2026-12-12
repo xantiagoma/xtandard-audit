@@ -17,7 +17,7 @@
 export * from "./schema.ts";
 export * from "./core.ts";
 export { createRecorder, RecorderOverflowError } from "./recorder.ts";
-export type { Recorder, RecorderFallback, RecorderOptions } from "./recorder.ts";
+export type { AuditRecorderLike, Recorder, RecorderFallback, RecorderOptions } from "./recorder.ts";
 export {
   REDACTED,
   applyTransforms,

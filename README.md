@@ -236,8 +236,9 @@ export const LINKS_AUDIT_ACTIONS = {
 } as const satisfies AuditActionSpecs;
 ```
 
-Test that every action the bridge records is in the catalog it exports: with a strict catalog, an
-unknown action is rejected.
+Take the audit side as `AuditRecorderLike` (`{ record(input): unknown }`), so apps pass an `AuditCore`
+or a `createRecorder()`, typed or not. Test that every action the bridge records is in the catalog it
+exports: with a strict catalog, an unknown action is rejected.
 
 ## Querying
 

@@ -71,6 +71,27 @@ export interface RecorderOptions {
   onFlush?: (events: AuditEvent[]) => void;
 }
 
+/**
+ * Anything that records an audit event: an {@link AuditCore} (resolves to the
+ * stored event), a {@link Recorder} (enqueues and returns), typed by a catalog
+ * or not, or a test double. Integrations that record into audit (the sibling
+ * bridges, your own helpers) take this, so callers pass whichever they use.
+ * The return value is the caller's business: await it if it is a promise.
+ *
+ * @example
+ * ```ts
+ * import type { AuditRecorderLike } from "@xtandard/audit";
+ *
+ * export function auditBridge(audit: AuditRecorderLike) {
+ *   return (tenant: string, linkId: string) =>
+ *     audit.record({ tenant, action: "link.created", actor: { id: "system" }, targets: [{ type: "link", id: linkId }] });
+ * }
+ * ```
+ */
+export interface AuditRecorderLike {
+  record(input: RecordInput): unknown;
+}
+
 /** A buffered recorder over a core. */
 export interface Recorder<A extends ActionMap = ActionMap> {
   /** Enqueue an event. Throws synchronously on invalid input or overflow. */
