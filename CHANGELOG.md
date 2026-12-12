@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.1
+
+[compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.3.0...v0.3.1)
+
+### Added
+
+- **`AuditRecorderLike`**: `{ record(input: RecordInput): unknown }`, the structural type for anything
+  that records: an `AuditCore`, a `createRecorder()` recorder (typed or not) or a test double.
+  Integrations such as the sibling bridges take it, so apps pass whichever they use.
+
 ## v0.3.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.2.0...v0.3.0)
