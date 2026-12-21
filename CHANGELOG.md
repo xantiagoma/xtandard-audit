@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.3.3
+
+[compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.3.2...v0.3.3)
+
+### Security
+
+- **The panel checks CSRF by default** (`@xtandard/kit` ^0.1.7). A cross-site form-style request
+  (a form post, a bodyless or `text/plain` `POST` such as `/api/prune`) is answered
+  `403 { code: "CSRF" }` before any route runs, unless it is same-origin, comes from an origin in
+  the new `csrf.allowedOrigins` or the panel's `cors`, or carries a bearer token. JSON requests,
+  `PUT`/`PATCH`/`DELETE` and non-browser clients pass. `csrf: false` turns it off
+  (`AuditCsrfOptions`, see docs/AUTH.md). The UI and the React embeds now send `X-Xtandard-Csrf` on
+  bodyless and form `POST`s, so cross-origin embeds whose CORS lives in the host framework keep
+  working.
+
+### Added
+
+- **`createDrizzleStorage({ run })`**: every operation runs through your runner (a transaction
+  that sets the tenant for row-level security, a replica router). It covers the native event log
+  too: appends, queries, erasure rewrites and prunes, not only the KV table.
+- `delegatedAuth`'s `authenticate(request, ctx, context)` receives the framework context (Elysia's
+  `ctx`, Hono's `c`, Express's `req`, Node's request) from the adapters; documented in docs/AUTH.md.
+
 ## v0.3.2
 
 [compare changes](https://github.com/xantiagoma/xtandard-audit/compare/v0.3.1...v0.3.2)
