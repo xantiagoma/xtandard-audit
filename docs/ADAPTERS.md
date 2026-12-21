@@ -2,14 +2,15 @@
 
 One panel, four mounts — plus a request-context middleware per framework. Every adapter wraps `createFetchHandler` and exposes the same extras: `.core` (the operations surface — call `core.record()` from your routes), `.streams` (the stream runner, started by default when `streams` are declared; `streamRunner: false` for split deployments), `.openapi()` (merge into your own docs) and `.close()` (stop the runner and the retention timer).
 
-All adapters take the same `AuditPanelOptions` (`storage` | `core`, `basePath`, `auth`, `authorization`, `portal`, `readonly`, `title`, `logoUrl`, `uiDir`, `hooks`, `onHookError`, `retention`, `signer`, `actions`, `transforms`, `cors`, `streams`, `streamRunner`, `maintenance`). Export responses are **streams** in every adapter — a large CSV or bundle is never buffered in memory.
+All adapters take the same `AuditPanelOptions` (`storage` | `core`, `basePath`, `auth`, `authorization`, `portal`, `readonly`, `title`, `logoUrl`, `uiDir`, `hooks`, `onHookError`, `retention`, `signer`, `actions`, `transforms`, `cors`, `csrf`, `streams`, `streamRunner`, `maintenance`). Export responses are **streams** in every adapter — a large CSV or bundle is never buffered in memory.
 
-| Option         | Default              | What it does                                                                                |
-| -------------- | -------------------- | ------------------------------------------------------------------------------------------- |
-| `streams`      | none                 | SIEM/archive streams (ADR 0008); the panel creates a runner and shows lag/errors in the UI  |
-| `streamRunner` | started              | runner tuning (`interval`, `maxBackoff`, `lease`, `onError`), or `false` to not run it here |
-| `maintenance`  | `{ interval: "1h" }` | prune on a timer when the core has `retention`; `false` to prune from a cron instead        |
-| `cors`         | off                  | answer preflights + add `Access-Control-*` headers (cross-origin portal embeds)             |
+| Option         | Default              | What it does                                                                                              |
+| -------------- | -------------------- | --------------------------------------------------------------------------------------------------------- |
+| `streams`      | none                 | SIEM/archive streams (ADR 0008); the panel creates a runner and shows lag/errors in the UI                |
+| `streamRunner` | started              | runner tuning (`interval`, `maxBackoff`, `lease`, `onError`), or `false` to not run it here               |
+| `maintenance`  | `{ interval: "1h" }` | prune on a timer when the core has `retention`; `false` to prune from a cron instead                      |
+| `cors`         | off                  | answer preflights + add `Access-Control-*` headers (cross-origin portal embeds)                           |
+| `csrf`         | on                   | `403` for cross-site form-style requests; `allowedOrigins` or `false` ([Auth](./AUTH.md#csrf-protection)) |
 
 ## Request context: `auditContext()`
 

@@ -183,7 +183,7 @@ export {
 // Server handler (the panel every framework adapter mounts)
 export { createFetchHandler } from "./server/create-fetch-handler.ts";
 export type { AuditPanelOptions, CreateFetchHandlerResult } from "./server/create-fetch-handler.ts";
-export type { AuditCorsOptions } from "./server/cors.ts";
+export type { AuditCorsOptions, AuditCsrfOptions } from "./server/cors.ts";
 export type { AuditPortalOptions, PanelConfig } from "./server/routes.ts";
 export { buildOpenApiDocument } from "./server/openapi.ts";
 export type { OpenApiOptions } from "./server/openapi.ts";

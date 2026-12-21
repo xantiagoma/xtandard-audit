@@ -61,6 +61,21 @@ const auth = delegatedAuth({
 
 The integration point for the auth your app already has — the panel never sees credentials, only your resolved principal.
 
+`authenticate(request, ctx, context)` also receives the **framework context** the request arrived with, so a principal your framework already resolved is reused instead of recomputed. The adapters attach it: Elysia's handler context (with what `derive` / `resolve` added) for `auditElysia`, Hono's `c` for `auditPanel` from `/hono`, Express's `req` (`req.user` from passport, `req.res.locals`) for `/express`, and the Node `IncomingMessage` for the Node handler. `Bun.serve`, `Elysia.mount` and Next.js pass `undefined`. `context` is `{ adapter, ctx }`, for a provider shared by several frameworks.
+
+```ts
+import type { Context } from "hono";
+
+const auth = delegatedAuth<Context>({
+  authenticate(request, c) {
+    const user = c?.get("user"); // set by your Hono auth middleware
+    return user ? { id: user.id, email: user.email, roles: user.roles } : null;
+  },
+});
+```
+
+If you build your own `Request` for the panel (outside the adapters), attach the context with `setRequestContext(request, ctx)` from `@xtandard/kit/adapters/node`.
+
 ## Wiring
 
 ```ts
@@ -73,3 +88,24 @@ auditPanel({
 ```
 
 Order of evaluation per request: a presented `audpt_` bearer token wins (and, if invalid, fails closed with 401 — it never falls back to host auth); otherwise your `auth` provider runs. Public routes skip auth entirely: `/api/openapi.json`, `/api/integrity/keys` (the JWKS auditors verify against) and static UI assets. `/config` runs auth but never rejects — it reports `principal: null` so the UI can show a sign-in state.
+
+## CSRF protection
+
+The panel blocks cross-site request forgery **by default** (`csrf` option, `AuditCsrfOptions`, from `@xtandard/kit/server`). A request a browser can send cross-site **without a CORS preflight** — an HTML form post, a bodyless `POST` (`/api/prune`, `/api/tenants/:t/checkpoints`, a stream retry), or a `text/plain` / `multipart/form-data` / `application/x-www-form-urlencoded` `POST` — is answered `403 { "code": "CSRF" }` before any route runs, unless:
+
+- its `Sec-Fetch-Site` is `same-origin` (or `none`), or its `Origin` is the panel's own host (`Host` or `X-Forwarded-Host`);
+- its `Origin` is in `csrf.allowedOrigins` or allowed by the panel's `cors`;
+- it carries a bearer token (`Authorization: Bearer …`: API keys, `audpt_` portal tokens), which a browser never attaches on its own. `Basic` credentials do not count: browsers resend them by themselves.
+
+What always passes: `GET`/`HEAD`/`OPTIONS`, JSON requests (recording through `POST /api/tenants/:t/events`), `PUT`/`PATCH`/`DELETE` (all preflighted, so CORS already guards them) and non-browser clients (no `Origin`, no `Sec-Fetch-Site`) such as an ingest service or the CLI. The bundled UI and the React embeds (`<AuditDashboard>`, `<AuditPortal>`) send `X-Xtandard-Csrf: 1` on bodyless and form `POST`s, so they pass from any origin your CORS layer allows.
+
+```ts
+auditPanel({
+  storage,
+  // Same-origin panels need nothing. Trust another origin that posts forms with cookies:
+  csrf: { allowedOrigins: ["https://app.acme.com"] }, // or (origin) => origin.endsWith(".acme.com")
+  // csrf: false, // turn the check off (only when a gateway or a token of your own guards mutations)
+});
+```
+
+A cross-origin embed with cookie auth already lists its origin in the panel's `cors`, and that origin is trusted, so there is nothing more to set. When your framework answers CORS instead, the embed's requests pass too (they are JSON or carry `X-Xtandard-Csrf`, both preflighted). The check covers every route the panel answers; if you answer state-changing routes of your own in front of it, run the same check there: `checkCsrf(request, csrfOptions, corsOptions)` from `@xtandard/kit/server` returns the `403` response, or `null` when the request passes.

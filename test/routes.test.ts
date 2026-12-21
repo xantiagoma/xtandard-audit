@@ -602,6 +602,37 @@ describe("panel (from @xtandard/kit/server)", () => {
     expect(res.res.headers.get("access-control-allow-credentials")).toBe("true");
   });
 
+  describe("CSRF (on by default)", () => {
+    const evil = { origin: "https://evil.example", "sec-fetch-site": "cross-site" };
+    const prune = { method: "POST", headers: evil };
+
+    test("a cross-site bodyless POST is 403 CSRF before the API runs", async () => {
+      const { status, body } = await call<{ code: string }>(makePanel(), "/api/prune", prune);
+      expect(status).toBe(403);
+      expect(body.code).toBe("CSRF");
+    });
+
+    test("same-origin, JSON and non-browser requests pass", async () => {
+      const panel = makePanel();
+      const same = { "sec-fetch-site": "same-origin" };
+      expect((await call(panel, "/api/prune", { method: "POST", headers: same })).status).toBe(200);
+      expect((await call(panel, "/api/prune", { method: "POST" })).status).toBe(200);
+      const json = await call(panel, "/api/tenants/acme/events", {
+        body: evt("doc.read"),
+        headers: evil,
+      });
+      expect(json.status).toBe(201);
+    });
+
+    test("allowedOrigins and the panel's cors origins are trusted; false turns it off", async () => {
+      const allowed = makePanel({ csrf: { allowedOrigins: ["https://evil.example"] } });
+      expect((await call(allowed, "/api/prune", prune)).status).toBe(200);
+      const cors = makePanel({ cors: { origin: "https://evil.example", credentials: true } });
+      expect((await call(cors, "/api/prune", prune)).status).toBe(200);
+      expect((await call(makePanel({ csrf: false }), "/api/prune", prune)).status).toBe(200);
+    });
+  });
+
   test("requires storage or a prebuilt core", () => {
     expect(() => createFetchHandler({})).toThrow(/requires either `storage` or `core`/);
   });
