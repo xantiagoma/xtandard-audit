@@ -31,7 +31,7 @@ import {
   type StreamRunnerOptions,
 } from "../streams.ts";
 import type { AuditTransform } from "../transforms.ts";
-import type { AuditCorsOptions } from "./cors.ts";
+import type { AuditCorsOptions, AuditCsrfOptions } from "./cors.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { handleApiRequest, type ApiContext, type AuditPortalOptions } from "./routes.ts";
 
@@ -95,6 +95,15 @@ export interface AuditPanelOptions {
    * embed works regardless of the host framework. See {@link ./cors.AuditCorsOptions}.
    */
   cors?: AuditCorsOptions;
+  /**
+   * The CSRF check on every request other than `GET`, `HEAD` and `OPTIONS`, **on by default**:
+   * a cross-site form-style request (a form post, a bodyless or `text/plain` `POST`) without a
+   * bearer token gets `403 { code: "CSRF" }`. Same-origin requests (`Sec-Fetch-Site`, or `Origin`
+   * equal to the host), JSON bodies, `PUT`/`PATCH`/`DELETE`, bearer tokens / API keys and
+   * non-browser clients pass. Trust an embedding origin with `allowedOrigins` (origins allowed by
+   * `cors` are trusted too); `false` turns the check off.
+   */
+  csrf?: AuditCsrfOptions | false;
   /**
    * SIEM / archive streams (ADR 0008). The panel creates a stream runner over
    * them (status + retry in the UI) and **starts** it unless `streamRunner`
@@ -211,6 +220,7 @@ export function createFetchHandler(options: AuditPanelOptions): CreateFetchHandl
     uiDir: options.uiDir ?? resolveUiDir(import.meta.url),
     ...(options.logoUrl !== undefined ? { logoUrl: options.logoUrl } : {}),
     ...(options.cors ? { cors: options.cors } : {}),
+    ...(options.csrf !== undefined ? { csrf: options.csrf } : {}),
     api: (request, path) => handleApiRequest(request, path, apiCtx!),
     tasks,
   });

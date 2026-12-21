@@ -17,3 +17,10 @@ import type { CorsOptions } from "@xtandard/kit/server";
  * `headers` and `maxAge`.
  */
 export type AuditCorsOptions = CorsOptions;
+
+/**
+ * The panel's CSRF check (`csrf` on `auditPanel` / `createFetchHandler`): `enabled` (default
+ * `true`) and `allowedOrigins`, a list of origins or a predicate trusted to send form-style
+ * requests with cookies. Origins allowed by the panel's `cors` are trusted too.
+ */
+export type { CsrfOptions as AuditCsrfOptions } from "@xtandard/kit/server";

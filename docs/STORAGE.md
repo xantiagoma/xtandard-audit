@@ -137,6 +137,26 @@ The per-table factories (`pgAuditTable` for KV — same options as the webhooks/
 
 Writes use `db.transaction` (async on Postgres, MySQL and libSQL; a synchronous `immediate` transaction on `bun:sqlite` / `better-sqlite3`). The columns match the raw drivers' tables, so a database can move between `createPostgresStorage`/`createSqliteStorage` and Drizzle. The dialect is read from `db` (or pass `dialect`), and `drizzle-orm` is loaded on first use.
 
+**`run`: every operation through your runner** (row-level security, replica routing, retries). By default each operation runs on `db`. With `run`, each storage operation — KV reads and writes, appends, queries, erasure rewrites, prunes — is one call to `run(fn)`, and all its statements run on the `db` your runner passes to `fn`. For Postgres RLS, open a transaction that sets the tenant first:
+
+```ts
+import { sql } from "drizzle-orm";
+
+const storage = createDrizzleStorage({
+  db,
+  table: auditKv,
+  events: auditEvents,
+  eventTargets: auditEventTargets,
+  run: (fn) =>
+    db.transaction(async (tx) => {
+      await tx.execute(sql`select set_config('app.tenant', ${currentTenant()}, true)`); // SET LOCAL
+      return fn(tx);
+    }),
+});
+```
+
+A runner you already have fits as is (`run: withTenant`, where `withTenant<T>(fn: (tx) => Promise<T>): Promise<T>`). `db` is then only read for the dialect. Appends still open their own transaction on the `db` they get, which becomes a savepoint inside your runner's. The runner is per operation, not per request: `record()` cannot join a transaction your route already holds, and the core's background work (stream deliveries, scheduled prunes, verification) runs outside any request, so `currentTenant()` must not throw there (fall back to a role that bypasses RLS, or scope by the operation instead).
+
 **MySQL keys and trailing spaces.** The KV key column is `utf8mb4_bin`, a PAD SPACE collation: `"a "` and `"a"` are the same primary key. The driver matches keys byte-exactly and refuses a write whose key differs from a stored one only by trailing spaces (`KeyCollisionError`, exported from `@xtandard/audit/storage/drizzle`). Audit keys never end in a space (every free-form segment is URI-encoded), and the HTTP API answers 404 for a padded tenant or event id. New tables can use a NO PAD collation: `mysqlAuditTable(name, { keyCollation: "utf8mb4_0900_bin" })` (MySQL 8.0+; `utf8mb4_nopad_bin` on MariaDB). To migrate an existing table:
 
 ```sql

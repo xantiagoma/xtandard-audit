@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { getTableConfig as getMysqlConfig } from "drizzle-orm/mysql-core";
 import { getTableConfig as getPgConfig, text } from "drizzle-orm/pg-core";
 import { getTableConfig as getSqliteConfig } from "drizzle-orm/sqlite-core";
-import { getTableName } from "drizzle-orm";
+import { getTableName, sql } from "drizzle-orm";
 import { describe, expect, test, vi } from "vitest";
 import { createAuditCore } from "../src/core.ts";
 import { mysqlAuditEventsTable, mysqlAuditTable, mysqlAuditTables } from "../src/drizzle/mysql.ts";
@@ -89,6 +89,29 @@ runStorageContractTests(
   },
 );
 
+// With `run`, every operation runs on the transaction the runner opens (RLS-style `SET LOCAL`).
+const tenantRunner = <T>(fn: (tx: unknown) => Promise<T>) =>
+  db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.tenant', 'acme', true)`);
+    return fn(tx);
+  });
+runStorageContractTests(
+  "drizzle (pg/pglite, run)",
+  async () => {
+    const tables = await freshTables("run");
+    return track(
+      createDrizzleStorage({ db, ...tables, run: tenantRunner }),
+      getTableName(tables.table),
+    );
+  },
+  {
+    t,
+    capabilities: { compareAndSwap: true, watch: false },
+    expectNativeEventLog: true,
+    seedLegacy,
+  },
+);
+
 describe("createDrizzleStorage (pg/pglite)", () => {
   test("plain storage is not watchable (watch is composed via withWatch)", async () => {
     const storage = createDrizzleStorage({ db, ...(await freshTables()) });
@@ -101,6 +124,53 @@ describe("createDrizzleStorage (pg/pglite)", () => {
     expect(() => createDrizzleStorage({ db, table, events } as never)).toThrow(
       /both `events` and `eventTargets`/,
     );
+  });
+
+  test("`run` carries every KV and event-log operation, never the root db", async () => {
+    const tables = await freshTables();
+    // `db` is only read for the dialect: any query on it fails the test.
+    const root = new Proxy(
+      {},
+      {
+        get: (_, key) => {
+          if (key === "resultKind" || key === "then") return undefined;
+          throw new Error(`root db used: ${String(key)}`);
+        },
+      },
+    );
+    let runs = 0;
+    const tenants: unknown[] = [];
+    const storage = createDrizzleStorage({
+      db: root,
+      dialect: "pg",
+      ...tables,
+      run: (fn) =>
+        tenantRunner(async (tx) => {
+          runs++;
+          const { rows } = (await (tx as typeof db).execute(
+            sql`select current_setting('app.tenant', true) as t`,
+          )) as unknown as { rows: { t: string }[] };
+          tenants.push(rows[0]?.t);
+          return fn(tx);
+        }),
+    });
+    const audit = createAuditCore({ storage });
+    const e1 = await audit.record({
+      tenant: "acme",
+      action: "x.y",
+      actor: { id: "u1" },
+      targets: [{ type: "doc", id: "d1" }],
+    });
+    await audit.record({ tenant: "acme", action: "x.z", actor: { id: "u2" } });
+    expect((await audit.query({ tenant: "acme", targetId: "d1" })).items).toHaveLength(1);
+    expect((await audit.verify("acme")).ok).toBe(true);
+    await audit.erase("acme", e1.id, { reason: "gdpr" });
+    expect(await storage.getEvent("acme", e1.id)).not.toBeNull();
+    expect(await storage.countEvents()).toBe(3);
+    expect(await storage.listEventTenants()).toEqual(["acme"]);
+    expect(await storage.deleteEventsThrough("acme", 1)).toBe(1);
+    expect(runs).toBeGreaterThan(10);
+    expect(new Set(tenants)).toEqual(new Set(["acme"]));
   });
 
   test("a stale writer gets ChainConflictError and nothing is written", async () => {

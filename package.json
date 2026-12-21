@@ -497,7 +497,7 @@
     "brand:check": "sh scripts/brand-assets.sh --check"
   },
   "dependencies": {
-    "@xtandard/kit": "^0.1.5",
+    "@xtandard/kit": "^0.1.7",
     "valibot": "^1.0.0",
     "wouter": "^3.10.0"
   },

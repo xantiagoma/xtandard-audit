@@ -23,6 +23,10 @@
  * SQLite drivers (`bun:sqlite`, `better-sqlite3`). Drivers without
  * transactions (e.g. `neon-http`) cannot use the native event log.
  *
+ * With `run`, every operation (KV and event log alike) runs on the `db` your
+ * runner hands over — a transaction that sets the tenant for row-level
+ * security, a replica router — instead of on `db` directly.
+ *
  * @example
  * ```ts
  * import { drizzle } from "drizzle-orm/node-postgres";
@@ -168,18 +172,27 @@ export function createDrizzleStorage(
       dialect,
       options.events,
       options.eventTargets,
+      options.run,
     ),
   } satisfies DrizzleEventLogAuditStorage;
 }
 
 /** The native event log over Drizzle's query builder. */
 function createDrizzleEventLog(
-  db: DrizzleEventLogDatabase,
+  root: DrizzleEventLogDatabase,
   dialect: DrizzleDialect,
   ev: DrizzleEventsTable,
   tg: DrizzleEventTargetsTable,
+  run: DrizzleStorageOptions["run"],
 ): EventLogMethods {
-  const sync = db.resultKind === "sync";
+  const sync = root.resultKind === "sync";
+  /**
+   * One operation, on `root` or on the `db` the consumer's `run` hands over (a
+   * transaction that sets the tenant for row-level security, a replica router):
+   * the same runner the KV half uses, so every statement goes through it.
+   */
+  const withDb = <T>(op: (db: DrizzleEventLogDatabase) => PromiseLike<T>): Promise<T> =>
+    run ? run(async (db) => op(db as DrizzleEventLogDatabase)) : Promise.resolve(op(root));
   // SQLite's LIKE folds ASCII case; GLOB is case-sensitive like the in-memory matcher.
   const actionPrefix = (d: DrizzleOrm, pre: string): SQL =>
     dialect === "sqlite"
@@ -194,6 +207,7 @@ function createDrizzleEventLog(
    * synchronous callback (`all()`/`run()`), everything else awaits builders.
    */
   async function atomic(
+    db: DrizzleEventLogDatabase,
     read: (tx: DrizzleEventLogDatabase) => Builder,
     write: (tx: DrizzleEventLogDatabase, rows: Row[]) => Builder[],
   ): Promise<Row[]> {
@@ -217,13 +231,19 @@ function createDrizzleEventLog(
   /** The first row's event for `where`, in `order`. */
   const one = async (where: (d: DrizzleOrm) => SQL | undefined, order?: (d: DrizzleOrm) => SQL) => {
     const d = await drizzleOrm();
-    let q = db.select({ data: ev.data }).from(ev).where(where(d));
-    if (order) q = q.orderBy(order(d));
-    const [row] = (await q.limit(1)) as Row[];
-    return row ? parseEvent(row.data) : null;
+    return withDb(async (db) => {
+      let q = db.select({ data: ev.data }).from(ev).where(where(d));
+      if (order) q = q.orderBy(order(d));
+      const [row] = (await q.limit(1)) as Row[];
+      return row ? parseEvent(row.data) : null;
+    });
   };
 
-  function whereFor(d: DrizzleOrm, q: NormalizedQuery): SQL | undefined {
+  function whereFor(
+    db: DrizzleEventLogDatabase,
+    d: DrizzleOrm,
+    q: NormalizedQuery,
+  ): SQL | undefined {
     const conds: (SQL | undefined)[] = [];
     if (q.tenant !== undefined) conds.push(d.eq(ev.tenant, q.tenant));
     if (q.actions.length > 0 || q.actionPrefixes.length > 0) {
@@ -283,23 +303,26 @@ function createDrizzleEventLog(
         eventTargets(e).map((t) => ({ tenant, seq: e.seq, type: t.type, targetId: t.targetId })),
       );
       try {
-        await atomic(
-          (tx) =>
-            tx
-              .select({ m: d.max(ev.seq) })
-              .from(ev)
-              .where(d.eq(ev.tenant, tenant)),
-          (tx, rows) => {
-            // The tenant's head must be the expected one (or empty, e.g. after a full prune).
-            const head = Number(rows[0]?.m ?? 0);
-            if (head !== expectedSeq && head !== 0) {
-              throw new ChainConflictError(tenant, expectedSeq);
-            }
-            return [
-              ...chunks(eventRows).map((c) => tx.insert(ev).values(c)),
-              ...chunks(targetRows).map((c) => tx.insert(tg).values(c)),
-            ];
-          },
+        await withDb((db) =>
+          atomic(
+            db,
+            (tx) =>
+              tx
+                .select({ m: d.max(ev.seq) })
+                .from(ev)
+                .where(d.eq(ev.tenant, tenant)),
+            (tx, rows) => {
+              // The tenant's head must be the expected one (or empty, e.g. after a full prune).
+              const head = Number(rows[0]?.m ?? 0);
+              if (head !== expectedSeq && head !== 0) {
+                throw new ChainConflictError(tenant, expectedSeq);
+              }
+              return [
+                ...chunks(eventRows).map((c) => tx.insert(ev).values(c)),
+                ...chunks(targetRows).map((c) => tx.insert(tg).values(c)),
+              ];
+            },
+          ),
         );
       } catch (err) {
         if (err instanceof ChainConflictError) throw err;
@@ -318,24 +341,28 @@ function createDrizzleEventLog(
 
     async eventsBySeq(tenant, { afterSeq, limit }) {
       const d = await drizzleOrm();
-      const rows = (await db
-        .select({ data: ev.data })
-        .from(ev)
-        .where(d.and(d.eq(ev.tenant, tenant), d.gt(ev.seq, afterSeq)))
-        .orderBy(d.asc(ev.seq))
-        .limit(limit)) as Row[];
+      const rows = (await withDb((db) =>
+        db
+          .select({ data: ev.data })
+          .from(ev)
+          .where(d.and(d.eq(ev.tenant, tenant), d.gt(ev.seq, afterSeq)))
+          .orderBy(d.asc(ev.seq))
+          .limit(limit),
+      )) as Row[];
       return rows.map((r) => parseEvent(r.data));
     },
 
     async queryEvents(q) {
       const d = await drizzleOrm();
       const dir = q.order === "desc" ? d.desc : d.asc;
-      const rows = (await db
-        .select({ data: ev.data })
-        .from(ev)
-        .where(whereFor(d, q))
-        .orderBy(dir(ev.occurredAt), dir(ev.id))
-        .limit(q.limit + 1)) as Row[];
+      const rows = (await withDb((db) =>
+        db
+          .select({ data: ev.data })
+          .from(ev)
+          .where(whereFor(db, d, q))
+          .orderBy(dir(ev.occurredAt), dir(ev.id))
+          .limit(q.limit + 1),
+      )) as Row[];
       return toQueryResult(rows, q.limit);
     },
 
@@ -349,61 +376,67 @@ function createDrizzleEventLog(
         type: t.type,
         targetId: t.targetId,
       }));
-      await atomic(
-        (tx) => tx.select({ seq: ev.seq }).from(ev).where(key),
-        (tx, rows) =>
-          rows.length === 0
-            ? []
-            : [
-                tx
-                  .update(ev)
-                  .set({
-                    action: c.action,
-                    occurredAt: c.occurredAt,
-                    recordedAt: c.recordedAt,
-                    actorId: c.actorId,
-                    actorType: c.actorType,
-                    outcome: c.outcome,
-                    search: c.search,
-                    data: event,
-                  })
-                  .where(key),
-                tx.delete(tg).where(d.and(d.eq(tg.tenant, c.tenant), d.eq(tg.seq, c.seq))),
-                ...(targets.length > 0 ? [tx.insert(tg).values(targets)] : []),
-              ],
+      await withDb((db) =>
+        atomic(
+          db,
+          (tx) => tx.select({ seq: ev.seq }).from(ev).where(key),
+          (tx, rows) =>
+            rows.length === 0
+              ? []
+              : [
+                  tx
+                    .update(ev)
+                    .set({
+                      action: c.action,
+                      occurredAt: c.occurredAt,
+                      recordedAt: c.recordedAt,
+                      actorId: c.actorId,
+                      actorType: c.actorType,
+                      outcome: c.outcome,
+                      search: c.search,
+                      data: event,
+                    })
+                    .where(key),
+                  tx.delete(tg).where(d.and(d.eq(tg.tenant, c.tenant), d.eq(tg.seq, c.seq))),
+                  ...(targets.length > 0 ? [tx.insert(tg).values(targets)] : []),
+                ],
+        ),
       );
     },
 
     async deleteEventsThrough(tenant, throughSeq) {
       const d = await drizzleOrm();
-      const [row] = await atomic(
-        (tx) =>
-          tx
-            .select({ n: d.count() })
-            .from(ev)
-            .where(d.and(d.eq(ev.tenant, tenant), d.lte(ev.seq, throughSeq))),
-        (tx) => [
-          tx.delete(tg).where(d.and(d.eq(tg.tenant, tenant), d.lte(tg.seq, throughSeq))),
-          tx.delete(ev).where(d.and(d.eq(ev.tenant, tenant), d.lte(ev.seq, throughSeq))),
-        ],
+      const [row] = await withDb((db) =>
+        atomic(
+          db,
+          (tx) =>
+            tx
+              .select({ n: d.count() })
+              .from(ev)
+              .where(d.and(d.eq(ev.tenant, tenant), d.lte(ev.seq, throughSeq))),
+          (tx) => [
+            tx.delete(tg).where(d.and(d.eq(tg.tenant, tenant), d.lte(tg.seq, throughSeq))),
+            tx.delete(ev).where(d.and(d.eq(ev.tenant, tenant), d.lte(ev.seq, throughSeq))),
+          ],
+        ),
       );
       return Number(row?.n ?? 0);
     },
 
     async countEvents(tenant) {
       const d = await drizzleOrm();
-      let q = db.select({ n: d.count() }).from(ev);
-      if (tenant !== undefined) q = q.where(d.eq(ev.tenant, tenant));
-      const [row] = (await q) as Row[];
+      const [row] = (await withDb((db) => {
+        const q = db.select({ n: d.count() }).from(ev);
+        return tenant !== undefined ? q.where(d.eq(ev.tenant, tenant)) : q;
+      })) as Row[];
       return Number(row?.n ?? 0);
     },
 
     async listEventTenants() {
       const d = await drizzleOrm();
-      const rows = (await db
-        .selectDistinct({ tenant: ev.tenant })
-        .from(ev)
-        .orderBy(d.asc(ev.tenant))) as Row[];
+      const rows = (await withDb((db) =>
+        db.selectDistinct({ tenant: ev.tenant }).from(ev).orderBy(d.asc(ev.tenant)),
+      )) as Row[];
       return rows.map((r) => String(r.tenant));
     },
   };
